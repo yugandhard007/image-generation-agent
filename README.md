@@ -2,6 +2,10 @@
 
 An image generator that checks its own work. Claude turns a short brief into a precise prompt, a Stability AI model on Amazon Bedrock draws it, then Claude **looks at the image**, scores it against the brief, lists what is missing and rewrites the prompt. The loop repeats until the image passes, stops improving, or hits the round limit, and returns the best image.
 
+**Walk-through:** a short captioned tour of this case study ([full video](assets/walkthrough.mp4)).
+
+![Walk-through](assets/walkthrough.gif)
+
 **Why:** a one-shot prompt → image call often misses part of the brief (a count, a position, an object that "must be there"). Marketing and content teams then regenerate by hand. This agent does that review step automatically and reports why an image passed or failed.
 
 ![CI](https://github.com/yugandhard007/image-generation-agent/actions/workflows/ci.yml/badge.svg)
