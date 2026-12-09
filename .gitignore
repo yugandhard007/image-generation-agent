@@ -1,0 +1,13 @@
+__pycache__/
+*.egg-info/
+.venv/
+.env
+.env.*
+!.env.example
+outputs/
+evals/results/*
+!evals/results/README.md
+.aws-sam/
+samconfig.toml
+.pytest_cache/
+.ruff_cache/

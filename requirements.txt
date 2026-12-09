@@ -1,0 +1,2 @@
+# Local development: installs the package with its runtime dependencies.
+-e .[dev,demo]

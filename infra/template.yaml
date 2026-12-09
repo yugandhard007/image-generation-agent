@@ -1,0 +1,129 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Image-generation agent. HTTP API -> api function (validate, queue) -> worker function
+  (Claude plans and critiques, a Stability image model on Bedrock draws) -> private S3 bucket.
+
+Parameters:
+  ImageProvider:
+    Type: String
+    Default: style-guide
+    AllowedValues: [style-guide, sd35, nova-canvas]
+  ClaudeModel:
+    Type: String
+    Default: anthropic.claude-opus-5-5
+  MaxRounds:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    MaxValue: 5
+  PassScore:
+    Type: Number
+    Default: 8
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures: [arm64]
+    CodeUri: ../src
+    Environment:
+      Variables:
+        IMAGE_BUCKET: !Ref ImageBucket
+        IMAGE_PROVIDER: !Ref ImageProvider
+        CLAUDE_MODEL: !Ref ClaudeModel
+        LLM_BACKEND: bedrock
+        MAX_ROUNDS: !Ref MaxRounds
+        PASS_SCORE: !Ref PassScore
+
+Resources:
+  ImageBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      LifecycleConfiguration:
+        Rules:
+          - { Id: expire-images, Prefix: output-images/, Status: Enabled, ExpirationInDays: 30 }
+          - { Id: expire-jobs, Prefix: jobs/, Status: Enabled, ExpirationInDays: 30 }
+
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: dev
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 5   # every request costs money: keep the public URL from being abused
+        ThrottlingRateLimit: 1
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: imagegen_agent.handlers.api_handler
+      Timeout: 10
+      MemorySize: 256
+      Environment:
+        Variables:
+          WORKER_FUNCTION: !Ref WorkerFunction
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [s3:GetObject, s3:PutObject]
+              Resource: !Sub "${ImageBucket.Arn}/jobs/*"
+            - Effect: Allow
+              Action: s3:GetObject           # presigned links are signed with this role
+              Resource: !Sub "${ImageBucket.Arn}/output-images/*"
+            - Effect: Allow
+              Action: s3:ListBucket          # lets head_object return 404 instead of 403
+              Resource: !GetAtt ImageBucket.Arn
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !GetAtt WorkerFunction.Arn
+      Events:
+        CreateJob:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /jobs }
+        GetJob:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: "/jobs/{job_id}" }
+
+  WorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: imagegen_agent.handlers.worker_handler
+      Timeout: 300
+      MemorySize: 512
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0   # a failed job is recorded as failed; no silent paid retries
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub "${ImageBucket.Arn}/style-reference/*"
+            - Effect: Allow
+              Action: [s3:GetObject, s3:PutObject]
+              Resource:
+                - !Sub "${ImageBucket.Arn}/output-images/*"
+                - !Sub "${ImageBucket.Arn}/jobs/*"
+            - Effect: Allow
+              Action: s3:ListBucket
+              Resource: !GetAtt ImageBucket.Arn
+            - Effect: Allow           # image models only, not all of Bedrock
+              Action: bedrock:InvokeModel
+              Resource:
+                - "arn:aws:bedrock:*::foundation-model/stability.*"
+                - "arn:aws:bedrock:*::foundation-model/amazon.nova-canvas-*"
+                - !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.stability.*"
+            - Effect: Allow           # Claude in Amazon Bedrock (Messages API endpoint)
+              Action: bedrock-mantle:CreateInference
+              Resource: "*"           # narrow to the Claude model ARN once your account lists it
+
+Outputs:
+  ApiUrl:
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/dev"
+  Bucket:
+    Value: !Ref ImageBucket

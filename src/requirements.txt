@@ -1,0 +1,2 @@
+# Runtime dependencies packaged into the Lambda functions by `sam build`.
+anthropic[bedrock]>=2.0
